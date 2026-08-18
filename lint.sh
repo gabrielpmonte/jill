@@ -1,0 +1,1 @@
+golangci-lint run -E gocognit -E revive -E gosec -E errcheck
