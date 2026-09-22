@@ -1,12 +1,15 @@
+// Package main inicializa e executa o bot Discord de correção de URLs.
 package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"regexp"
 	"runtime/debug"
 	"strconv"
@@ -25,49 +28,91 @@ const (
 	discordEpoch       = 1420070400000
 	cacheEntryTTL      = 30 * time.Minute
 	cacheCleanupTick   = 10 * time.Minute
+	configFile         = "config.json"
 )
 
-// Regex aprimorada para evitar capturar pontuação colada ao final
 var urlRegex = regexp.MustCompile(`https?://[^\s<>()\[\]{}]+`)
 
-var domainReplacements = map[string]string{
-	"twitter.com":      "fxtwitter.com",
-	"x.com":            "fixupx.com",
-	"instagram.com":    "kkinstagram.com",
-	"tiktok.com":       "tnktok.com",
-	"facebook.com":     "facebed.com",
-	"fb.watch":         "facebed.com",
-	"bilibili.com":     "vxbilibili.com",
-	"threads.net":      "fixthreads.net",
-	"pixiv.net":        "phixiv.net",
-	"pinterest.com":    "pinterestez.com",
-	"ifunny.co":        "ifunnyez.co",
-	"twitch.tv":        "fxtwitch.seria.moe",
-	"bsky.app":         "fxbsky.app",
-	"roblox.com":       "fixroblox.com",
-	"snapchat.com":     "snapchatez.com",
-	"open.spotify.com": "fxspotify.com",
-	"furaffinity.net":  "xfuraffinity.net",
-	"deviantart.com":   "fixdeviantart.com",
-	"mastodon.social":  "fx.zillanlabs.tech",
-	"tumblr.com":       "tpmblr.com",
-	"imgur.com":        "imgurez.com",
-	"weibo.com":        "weiboez.com",
-	"aliexpress.com":   "alimbedxpress.com",
-	"newgrounds.com":   "fixnewgrounds.com",
-	"gocomics.com":     "fxgocomics.com",
-	"ptt.cc":           "fxptt.seria.moe",
+// Estrutura para leitura do JSON
+type Config struct {
+	Replacements           map[string]string `json:"replacements"`
+	ModifierAllowedDomains []string          `json:"modifier_allowed_domains"`
+	ValidModifiers         []string          `json:"valid_modifiers"`
 }
 
-var modifierAllowedDomains = map[string]struct{}{
-	"twitter.com": {},
-	"x.com":       {},
-	"bsky.app":    {},
+// Maps e slices ativos em memória (preenchidos no boot)
+var (
+	domainReplacements     = make(map[string]string)
+	modifierAllowedDomains = make(map[string]struct{})
+	validModifiers         = []string{}
+)
+
+// Fallback caso config.json não exista no disco
+func loadDefaultConfig() {
+	domainReplacements = map[string]string{
+		"twitter.com":      "fxtwitter.com",
+		"x.com":            "fixupx.com",
+		"instagram.com":    "kkinstagram.com",
+		"tiktok.com":       "tnktok.com",
+		"facebook.com":     "facebed.com",
+		"fb.watch":         "facebed.com",
+		"bilibili.com":     "vxbilibili.com",
+		"threads.net":      "fixthreads.net",
+		"pixiv.net":        "phixiv.net",
+		"pinterest.com":    "pinterestez.com",
+		"ifunny.co":        "ifunnyez.co",
+		"twitch.tv":        "fxtwitch.seria.moe",
+		"bsky.app":         "fxbsky.app",
+		"roblox.com":       "fixroblox.com",
+		"snapchat.com":     "snapchatez.com",
+		"open.spotify.com": "fxspotify.com",
+		"furaffinity.net":  "xfuraffinity.net",
+		"deviantart.com":   "fixdeviantart.com",
+		"mastodon.social":  "fx.zillanlabs.tech",
+		"tumblr.com":       "tpmblr.com",
+		"imgur.com":        "imgurez.com",
+		"weibo.com":        "weiboez.com",
+		"aliexpress.com":   "alimbedxpress.com",
+		"newgrounds.com":   "fixnewgrounds.com",
+		"gocomics.com":     "fxgocomics.com",
+		"ptt.cc":           "fxptt.seria.moe",
+	}
+
+	for _, d := range []string{"twitter.com", "x.com", "bsky.app"} {
+		modifierAllowedDomains[d] = struct{}{}
+	}
+
+	validModifiers = []string{"d.", "m.", "t.", "g.", "i.", "o."}
 }
 
-var validModifiers = []string{"d.", "m.", "t.", "g.", "i.", "o."}
+// Lê o arquivo apenas uma vez no startup
+func loadConfig(path string) {
+	cleanPath := filepath.Clean(path)
+	data, err := os.ReadFile(cleanPath)
+	if err != nil {
+		log.Printf("Arquivo %s não encontrado. Usando configurações padrão.", cleanPath)
+		loadDefaultConfig()
+		return
+	}
 
-// msgCache com expiração individual por item (evita picos de memória e falso-positivos)
+	var cfg Config
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		log.Printf("Erro ao fazer parse do %s: %v. Usando configurações padrão.", cleanPath, err)
+		loadDefaultConfig()
+		return
+	}
+
+	domainReplacements = cfg.Replacements
+
+	modifierAllowedDomains = make(map[string]struct{}, len(cfg.ModifierAllowedDomains))
+	for _, domain := range cfg.ModifierAllowedDomains {
+		modifierAllowedDomains[domain] = struct{}{}
+	}
+
+	validModifiers = cfg.ValidModifiers
+	log.Printf("Configuração carregada com sucesso (%d domínios mapeados).", len(domainReplacements))
+}
+
 type cacheItem struct {
 	content   string
 	updatedAt time.Time
@@ -126,6 +171,9 @@ func logWorker(logger *log.Logger) {
 func main() {
 	_ = godotenv.Load()
 
+	// 1. Carrega as regras de URLs do JSON
+	loadConfig(configFile)
+
 	token := os.Getenv("DISCORD_TOKEN")
 	if token == "" {
 		log.Fatal("A variável de ambiente DISCORD_TOKEN não está definida.")
@@ -135,14 +183,17 @@ func main() {
 	if err != nil {
 		log.Fatalf("Erro ao abrir arquivo de log: %v", err)
 	}
-	defer logFile.Close()
+	defer func() {
+		if closeErr := logFile.Close(); closeErr != nil {
+			log.Printf("Erro ao fechar arquivo de log: %v", closeErr)
+		}
+	}()
 
 	ignoredLogger = log.New(logFile, "", log.LstdFlags)
 
 	logWg.Add(1)
 	go logWorker(ignoredLogger)
 
-	// Contexto global para encerrar rotinas secundárias
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -172,7 +223,11 @@ func main() {
 	if err := dg.Open(); err != nil {
 		log.Fatalf("Erro ao abrir conexão: %v", err)
 	}
-	defer dg.Close()
+	defer func() {
+		if closeErr := dg.Close(); closeErr != nil {
+			log.Printf("Erro ao fechar sessão do Discord: %v", closeErr)
+		}
+	}()
 
 	if u, err := dg.User("@me"); err == nil {
 		botID = u.ID
@@ -263,7 +318,6 @@ func processURL(raw string) (fixed, ignored string, needsFix bool) {
 		return "", "", false
 
 	case "instagram.com":
-		// Normaliza /reels/ para /reel/ e deixa cair na troca de domínio abaixo
 		if strings.HasPrefix(parsedURL.Path, "/reels/") {
 			parsedURL.Path = strings.Replace(parsedURL.Path, "/reels/", "/reel/", 1)
 		}
@@ -319,7 +373,6 @@ func logIgnoredURL(authorID, authorName, rawURL string) {
 	select {
 	case logQueue <- msg:
 	default:
-		// Evita bloquear handlers se a fila encher
 	}
 }
 
@@ -350,7 +403,6 @@ func handleMessage(s *discordgo.Session, channelID, messageID string, author *di
 		return
 	}
 
-	// Ignora mensagens antigas (mais de 5 min)
 	if t, err := parseSnowflakeTime(messageID); err == nil && time.Since(t) > 5*time.Minute {
 		return
 	}
@@ -396,13 +448,12 @@ func processResponse(s *discordgo.Session, channelID, messageID string, referenc
 		return
 	}
 
-	// Suprime a prévia da mensagem original do usuário (requer permissão MANAGE_MESSAGES no Discord)
 	_, err = s.ChannelMessageEditComplex(&discordgo.MessageEdit{
 		Channel: channelID,
 		ID:      messageID,
 		Flags:   discordgo.MessageFlagsSuppressEmbeds,
 	})
 	if err != nil {
-		log.Printf("Aviso: Falha ao suprimir embeds da msg %s (verifique permissão MANAGE_MESSAGES): %v", messageID, err)
+		log.Printf("Aviso: Falha ao suprimir embeds da msg %s: %v", messageID, err)
 	}
 }

@@ -1,0 +1,38 @@
+[Unit]
+Description=Jill Discord URL Fixer Bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User={{USER}}
+Group={{USER}}
+WorkingDirectory={{DIR}}
+ExecStart={{DIR}}/jill
+
+# Reinicialização e Encerramento Gracioso
+Restart=always
+RestartSec=5s
+RestartPreventExitStatus=0
+KillSignal=SIGINT
+TimeoutStopSec=15s
+
+# Hardening / Segurança para daemons Go
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths={{DIR}}
+PrivateTmp=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+RestrictRealtime=true
+
+# Redirecionamento limpo de saída para o Journal do systemd
+StandardOutput=journal
+StandardError=journal
+
+# Limite de descritores de arquivo
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

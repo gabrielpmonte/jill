@@ -1,0 +1,43 @@
+{
+  "replacements": {
+    "twitter.com": "fxtwitter.com",
+    "x.com": "fixupx.com",
+    "instagram.com": "kkinstagram.com",
+    "tiktok.com": "tnktok.com",
+    "facebook.com": "facebed.com",
+    "fb.watch": "facebed.com",
+    "bilibili.com": "vxbilibili.com",
+    "threads.net": "fixthreads.net",
+    "pixiv.net": "phixiv.net",
+    "pinterest.com": "pinterestez.com",
+    "ifunny.co": "ifunnyez.co",
+    "twitch.tv": "fxtwitch.seria.moe",
+    "bsky.app": "fxbsky.app",
+    "roblox.com": "fixroblox.com",
+    "snapchat.com": "snapchatez.com",
+    "open.spotify.com": "fxspotify.com",
+    "furaffinity.net": "xfuraffinity.net",
+    "deviantart.com": "fixdeviantart.com",
+    "mastodon.social": "fx.zillanlabs.tech",
+    "tumblr.com": "tpmblr.com",
+    "imgur.com": "imgurez.com",
+    "weibo.com": "weiboez.com",
+    "aliexpress.com": "alimbedxpress.com",
+    "newgrounds.com": "fixnewgrounds.com",
+    "gocomics.com": "fxgocomics.com",
+    "ptt.cc": "fxptt.seria.moe"
+  },
+  "modifier_allowed_domains": [
+    "twitter.com",
+    "x.com",
+    "bsky.app"
+  ],
+  "valid_modifiers": [
+    "d.",
+    "m.",
+    "t.",
+    "g.",
+    "i.",
+    "o."
+  ]
+}
