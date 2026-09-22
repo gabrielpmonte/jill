@@ -103,7 +103,7 @@ var (
 
 func init() {
 	var err error
-	ignoredLogFile, err = os.OpenFile("ignored_urls.log", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	ignoredLogFile, err = os.OpenFile("ignored_urls.log", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
 	if err != nil {
 		log.Fatalf("Erro ao abrir arquivo de log: %v", err)
 	}
@@ -149,7 +149,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("Erro ao abrir conexão: %v", err)
 	}
-	defer dg.Close()
+	defer func() {
+		if err := dg.Close(); err != nil {
+			log.Printf("erro ao fechar a sessao do Discord: %v", err)
+		}
+	}()
 
 	if u, err := dg.User("@me"); err == nil {
 		botID = u.ID
@@ -214,9 +218,73 @@ func fixSpotifyURL(parsedURL *url.URL) string {
 	return parsedURL.String()
 }
 
-func ExtractAndFixLinks(content string) (fixed []string, ignored []string, needsFix bool) {
+func extractURLs(content string) []string {
 	matches := urlRegex.FindAllString(content, MaxLinksPerMessage)
 	if len(matches) == 0 {
+		return nil
+	}
+	return matches
+}
+
+func processURL(raw string) (fixed, ignored string, needsFix bool) {
+	clean := removePontuacaoFinal(raw)
+	parsedURL, err := url.Parse(clean)
+	if err != nil {
+		return "", clean, false
+	}
+
+	host := parsedURL.Hostname()
+	host = strings.TrimPrefix(host, "www.")
+
+	modifier := ""
+	for _, mod := range validModifiers {
+		if after, ok := strings.CutPrefix(host, mod); ok {
+			if _, ok := modifierAllowedDomains[after]; ok {
+				modifier = mod
+				host = after
+			}
+			break
+		}
+	}
+	host = normalizaHost(host)
+
+	switch host {
+	case "youtube.com", "youtu.be":
+		if strings.HasPrefix(parsedURL.Path, "/shorts/") {
+			return fixYouTubeShorts(parsedURL), "", true
+		}
+	case "instagram.com":
+		if strings.HasPrefix(parsedURL.Path, "/reels/") {
+			return fixInstagramReels(parsedURL), "", true
+		}
+	case "open.spotify.com":
+		if strings.HasPrefix(parsedURL.Path, "/intl-") {
+			parts := strings.SplitN(parsedURL.Path, "/", 3)
+			if len(parts) == 3 {
+				parsedURL.Path = "/" + parts[2]
+			}
+		}
+		if !strings.HasPrefix(parsedURL.Path, "/track/") {
+			return "", "", false
+		}
+		return fixSpotifyURL(parsedURL), "", true
+	}
+
+	if newHost, exists := domainReplacements[host]; exists {
+		if modifier != "" {
+			parsedURL.Host = modifier + newHost
+		} else {
+			parsedURL.Host = newHost
+		}
+		return parsedURL.String(), "", true
+	}
+
+	return "", "", false
+}
+
+func ExtractAndFixLinks(content string) (fixed []string, ignored []string, needsFix bool) {
+	matches := extractURLs(content)
+	if matches == nil {
 		return nil, nil, false
 	}
 
@@ -224,65 +292,16 @@ func ExtractAndFixLinks(content string) (fixed []string, ignored []string, needs
 	ignored = make([]string, 0, MaxLinksPerMessage)
 
 	for _, raw := range matches {
-		clean := removePontuacaoFinal(raw)
-		parsedURL, err := url.Parse(clean)
-		if err != nil {
-			ignored = append(ignored, clean)
+		fixedURL, ignoredURL, needsFixLocal := processURL(raw)
+		if needsFixLocal {
+			needsFix = true
+		}
+		if fixedURL != "" {
+			fixed = append(fixed, fixedURL)
 			continue
 		}
-
-		host := parsedURL.Hostname()
-		host = strings.TrimPrefix(host, "www.")
-
-		modifier := ""
-		for _, mod := range validModifiers {
-			if after, ok := strings.CutPrefix(host, mod); ok {
-				if _, ok := modifierAllowedDomains[after]; ok {
-					modifier = mod
-					host = after
-				}
-				break
-			}
-		}
-
-		host = normalizaHost(host)
-
-		switch host {
-		case "youtube.com", "youtu.be":
-			if strings.HasPrefix(parsedURL.Path, "/shorts/") {
-				fixed = append(fixed, fixYouTubeShorts(parsedURL))
-				needsFix = true
-				continue
-			}
-		case "instagram.com":
-			if strings.HasPrefix(parsedURL.Path, "/reels/") {
-				fixed = append(fixed, fixInstagramReels(parsedURL))
-				needsFix = true
-				continue
-			}
-		case "open.spotify.com":
-			if strings.HasPrefix(parsedURL.Path, "/intl-") {
-				parts := strings.SplitN(parsedURL.Path, "/", 3)
-				if len(parts) == 3 {
-					parsedURL.Path = "/" + parts[2]
-				}
-			}
-			if !strings.HasPrefix(parsedURL.Path, "/track/") {
-				continue
-			}
-			fixed = append(fixed, fixSpotifyURL(parsedURL))
-			needsFix = true
-			continue
-		}
-
-		if newHost, exists := domainReplacements[host]; exists {
-			if modifier != "" {
-				parsedURL.Host = modifier + newHost
-			} else {
-				parsedURL.Host = newHost
-			}
-			fixed = append(fixed, parsedURL.String())
-			needsFix = true
+		if ignoredURL != "" {
+			ignored = append(ignored, ignoredURL)
 		}
 	}
 	return
@@ -306,7 +325,7 @@ func messageUpdate(s *discordgo.Session, m *discordgo.MessageUpdate) {
 	if m.Message == nil || m.Content == "" {
 		return
 	}
-	handleMessage(s, m.ChannelID, m.ID, m.Author, m.Content, m.Message.Reference())
+	handleMessage(s, m.ChannelID, m.ID, m.Author, m.Content, m.Reference())
 }
 
 func panicRecover(context string) {
