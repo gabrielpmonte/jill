@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"net/url"
@@ -20,11 +21,13 @@ import (
 
 const (
 	MaxLinksPerMessage = 5
-	cacheCleanInterval = 1 * time.Hour
-	logBufferSize      = 128
+	logBufferSize      = 256
 	discordEpoch       = 1420070400000
+	cacheEntryTTL      = 30 * time.Minute
+	cacheCleanupTick   = 10 * time.Minute
 )
 
+// Regex aprimorada para evitar capturar pontuação colada ao final
 var urlRegex = regexp.MustCompile(`https?://[^\s<>()\[\]{}]+`)
 
 var domainReplacements = map[string]string{
@@ -64,66 +67,59 @@ var modifierAllowedDomains = map[string]struct{}{
 
 var validModifiers = []string{"d.", "m.", "t.", "g.", "i.", "o."}
 
+// msgCache com expiração individual por item (evita picos de memória e falso-positivos)
+type cacheItem struct {
+	content   string
+	updatedAt time.Time
+}
+
 type msgCache struct {
 	mu      sync.RWMutex
-	entries map[string]string
+	entries map[string]cacheItem
 }
 
 func newMsgCache() *msgCache {
-	return &msgCache{
-		entries: make(map[string]string),
-	}
+	return &msgCache{entries: make(map[string]cacheItem)}
 }
 
 func (c *msgCache) isNewContent(msgID, content string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	last, exists := c.entries[msgID]
-	if exists && last == content {
+	item, exists := c.entries[msgID]
+	if exists && item.content == content {
 		return false
 	}
-	c.entries[msgID] = content
+	c.entries[msgID] = cacheItem{content: content, updatedAt: time.Now()}
 	return true
 }
 
-func (c *msgCache) clear() {
+func (c *msgCache) cleanup(ttl time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.entries = make(map[string]string)
-}
 
-var (
-	cache          = newMsgCache()
-	logQueue       = make(chan string, logBufferSize)
-	ignoredLogFile *os.File
-	ignoredLogger  *log.Logger
-	botID          string
-)
-
-func init() {
-	var err error
-	ignoredLogFile, err = os.OpenFile("ignored_urls.log", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
-	if err != nil {
-		log.Fatalf("Erro ao abrir arquivo de log: %v", err)
-	}
-	ignoredLogger = log.New(ignoredLogFile, "", log.LstdFlags)
-	go logWorker()
-	go cacheCleaner()
-}
-
-func logWorker() {
-	for msg := range logQueue {
-		if ignoredLogger != nil {
-			ignoredLogger.Println(msg)
+	now := time.Now()
+	for id, item := range c.entries {
+		if now.Sub(item.updatedAt) > ttl {
+			delete(c.entries, id)
 		}
 	}
 }
 
-func cacheCleaner() {
-	for {
-		time.Sleep(cacheCleanInterval)
-		cache.clear()
+var (
+	cache         = newMsgCache()
+	logQueue      = make(chan string, logBufferSize)
+	logWg         sync.WaitGroup
+	ignoredLogger *log.Logger
+	botID         string
+)
+
+func logWorker(logger *log.Logger) {
+	defer logWg.Done()
+	for msg := range logQueue {
+		if logger != nil {
+			logger.Println(msg)
+		}
 	}
 }
 
@@ -135,6 +131,34 @@ func main() {
 		log.Fatal("A variável de ambiente DISCORD_TOKEN não está definida.")
 	}
 
+	logFile, err := os.OpenFile("ignored_urls.log", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+	if err != nil {
+		log.Fatalf("Erro ao abrir arquivo de log: %v", err)
+	}
+	defer logFile.Close()
+
+	ignoredLogger = log.New(logFile, "", log.LstdFlags)
+
+	logWg.Add(1)
+	go logWorker(ignoredLogger)
+
+	// Contexto global para encerrar rotinas secundárias
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go func() {
+		ticker := time.NewTicker(cacheCleanupTick)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				cache.cleanup(cacheEntryTTL)
+			}
+		}
+	}()
+
 	dg, err := discordgo.New("Bot " + token)
 	if err != nil {
 		log.Fatalf("Erro ao criar sessão do Discord: %v", err)
@@ -145,15 +169,10 @@ func main() {
 	dg.AddHandler(messageUpdate)
 	dg.Identify.Intents = discordgo.IntentsGuildMessages | discordgo.IntentMessageContent
 
-	err = dg.Open()
-	if err != nil {
+	if err := dg.Open(); err != nil {
 		log.Fatalf("Erro ao abrir conexão: %v", err)
 	}
-	defer func() {
-		if err := dg.Close(); err != nil {
-			log.Printf("erro ao fechar a sessao do Discord: %v", err)
-		}
-	}()
+	defer dg.Close()
 
 	if u, err := dg.User("@me"); err == nil {
 		botID = u.ID
@@ -165,7 +184,11 @@ func main() {
 	sc := make(chan os.Signal, 1)
 	signal.Notify(sc, syscall.SIGINT, syscall.SIGTERM, os.Interrupt)
 	<-sc
-	fmt.Println("Encerrando...")
+
+	fmt.Println("Encerrando bot e descarregando filas...")
+	cancel()
+	close(logQueue)
+	logWg.Wait()
 }
 
 func normalizaHost(host string) string {
@@ -177,10 +200,7 @@ func normalizaHost(host string) string {
 		"open.spotify.com",
 	}
 	for _, base := range knownBases {
-		if strings.HasSuffix(host, "."+base) {
-			return base
-		}
-		if host == base {
+		if host == base || strings.HasSuffix(host, "."+base) {
 			return base
 		}
 	}
@@ -188,23 +208,18 @@ func normalizaHost(host string) string {
 }
 
 func removePontuacaoFinal(raw string) string {
-	return strings.TrimRight(raw, ".,!?:;)]}>")
+	return strings.TrimRight(raw, ".,!?:;)]}>\"'")
 }
 
 func fixYouTubeShorts(parsedURL *url.URL) string {
 	rawID := strings.TrimPrefix(parsedURL.Path, "/shorts/")
-	if idx := strings.Index(rawID, "?"); idx != -1 {
+	if idx := strings.Index(rawID, "/"); idx != -1 {
 		rawID = rawID[:idx]
 	}
 	parsedURL.Path = "/watch"
 	q := parsedURL.Query()
 	q.Set("v", rawID)
 	parsedURL.RawQuery = q.Encode()
-	return parsedURL.String()
-}
-
-func fixInstagramReels(parsedURL *url.URL) string {
-	parsedURL.Path = strings.Replace(parsedURL.Path, "/reels/", "/reel/", 1)
 	return parsedURL.String()
 }
 
@@ -218,18 +233,10 @@ func fixSpotifyURL(parsedURL *url.URL) string {
 	return parsedURL.String()
 }
 
-func extractURLs(content string) []string {
-	matches := urlRegex.FindAllString(content, MaxLinksPerMessage)
-	if len(matches) == 0 {
-		return nil
-	}
-	return matches
-}
-
 func processURL(raw string) (fixed, ignored string, needsFix bool) {
 	clean := removePontuacaoFinal(raw)
 	parsedURL, err := url.Parse(clean)
-	if err != nil {
+	if err != nil || parsedURL.Host == "" {
 		return "", clean, false
 	}
 
@@ -253,10 +260,14 @@ func processURL(raw string) (fixed, ignored string, needsFix bool) {
 		if strings.HasPrefix(parsedURL.Path, "/shorts/") {
 			return fixYouTubeShorts(parsedURL), "", true
 		}
+		return "", "", false
+
 	case "instagram.com":
+		// Normaliza /reels/ para /reel/ e deixa cair na troca de domínio abaixo
 		if strings.HasPrefix(parsedURL.Path, "/reels/") {
-			return fixInstagramReels(parsedURL), "", true
+			parsedURL.Path = strings.Replace(parsedURL.Path, "/reels/", "/reel/", 1)
 		}
+
 	case "open.spotify.com":
 		if strings.HasPrefix(parsedURL.Path, "/intl-") {
 			parts := strings.SplitN(parsedURL.Path, "/", 3)
@@ -283,24 +294,20 @@ func processURL(raw string) (fixed, ignored string, needsFix bool) {
 }
 
 func ExtractAndFixLinks(content string) (fixed []string, ignored []string, needsFix bool) {
-	matches := extractURLs(content)
-	if matches == nil {
+	matches := urlRegex.FindAllString(content, MaxLinksPerMessage)
+	if len(matches) == 0 {
 		return nil, nil, false
 	}
 
-	fixed = make([]string, 0, MaxLinksPerMessage)
-	ignored = make([]string, 0, MaxLinksPerMessage)
+	fixed = make([]string, 0, len(matches))
+	ignored = make([]string, 0, len(matches))
 
 	for _, raw := range matches {
-		fixedURL, ignoredURL, needsFixLocal := processURL(raw)
-		if needsFixLocal {
+		fixedURL, ignoredURL, localFix := processURL(raw)
+		if localFix {
 			needsFix = true
-		}
-		if fixedURL != "" {
 			fixed = append(fixed, fixedURL)
-			continue
-		}
-		if ignoredURL != "" {
+		} else if ignoredURL != "" {
 			ignored = append(ignored, ignoredURL)
 		}
 	}
@@ -312,6 +319,7 @@ func logIgnoredURL(authorID, authorName, rawURL string) {
 	select {
 	case logQueue <- msg:
 	default:
+		// Evita bloquear handlers se a fila encher
 	}
 }
 
@@ -335,16 +343,14 @@ func panicRecover(context string) {
 }
 
 func handleMessage(s *discordgo.Session, channelID, messageID string, author *discordgo.User, content string, ref *discordgo.MessageReference) {
-	if author == nil {
+	if author == nil || author.Bot {
 		return
 	}
 	if botID != "" && author.ID == botID {
 		return
 	}
-	if botID == "" && s.State != nil && s.State.User != nil && author.ID == s.State.User.ID {
-		return
-	}
 
+	// Ignora mensagens antigas (mais de 5 min)
 	if t, err := parseSnowflakeTime(messageID); err == nil && time.Since(t) > 5*time.Minute {
 		return
 	}
@@ -352,12 +358,13 @@ func handleMessage(s *discordgo.Session, channelID, messageID string, author *di
 	if !cache.isNewContent(messageID, content) {
 		return
 	}
-	fixed, ignored, needsFix := ExtractAndFixLinks(content)
 
+	fixed, ignored, needsFix := ExtractAndFixLinks(content)
 	for _, raw := range ignored {
 		logIgnoredURL(author.ID, author.Username, raw)
 	}
-	if !needsFix {
+
+	if !needsFix || len(fixed) == 0 {
 		return
 	}
 
@@ -389,12 +396,13 @@ func processResponse(s *discordgo.Session, channelID, messageID string, referenc
 		return
 	}
 
+	// Suprime a prévia da mensagem original do usuário (requer permissão MANAGE_MESSAGES no Discord)
 	_, err = s.ChannelMessageEditComplex(&discordgo.MessageEdit{
 		Channel: channelID,
 		ID:      messageID,
 		Flags:   discordgo.MessageFlagsSuppressEmbeds,
 	})
 	if err != nil {
-		log.Printf("Erro ao suprimir embed (msg %s): %v", messageID, err)
+		log.Printf("Aviso: Falha ao suprimir embeds da msg %s (verifique permissão MANAGE_MESSAGES): %v", messageID, err)
 	}
 }
