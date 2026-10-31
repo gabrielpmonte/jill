@@ -1,0 +1,18 @@
+# Binaries
+/jill
+*.exe
+*.test
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# Logs
+*.log
+ignored_urls.log
+
+# System & Editor
+.DS_Store
+.vscode/
+.idea/
