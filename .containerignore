@@ -1,0 +1,4 @@
+.git/
+.env
+ignored_urls.log
+jill
