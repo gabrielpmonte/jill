@@ -69,7 +69,7 @@ func TestFixYouTubeShorts(t *testing.T) {
 		{
 			name:     "short com parâmetros extras",
 			input:    "https://youtu.be/shorts/dQw4w9WgXcQ?feature=share",
-			expected: "https://youtu.be/watch?feature=share&v=dQw4w9WgXcQ",
+			expected: "https://www.youtube.com/watch?feature=share&v=dQw4w9WgXcQ",
 		},
 	}
 

@@ -271,6 +271,7 @@ func fixYouTubeShorts(parsedURL *url.URL) string {
 	if idx := strings.Index(rawID, "/"); idx != -1 {
 		rawID = rawID[:idx]
 	}
+	parsedURL.Host = "www.youtube.com"
 	parsedURL.Path = "/watch"
 	q := parsedURL.Query()
 	q.Set("v", rawID)
