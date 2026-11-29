@@ -19,5 +19,6 @@ WORKDIR /data
 RUN apk --no-cache add ca-certificates tzdata
 
 COPY --from=builder /app/jill /usr/local/bin/jill
+COPY config.json /data/config.json
 
 ENTRYPOINT ["/usr/local/bin/jill"]

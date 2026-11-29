@@ -52,7 +52,7 @@ func loadDefaultConfig() {
 	domainReplacements = map[string]string{
 		"twitter.com":      "fxtwitter.com",
 		"x.com":            "fixupx.com",
-		"instagram.com":    "kkinstagram.com",
+		"instagram.com":    "eeinstagram.com",
 		"tiktok.com":       "tnktok.com",
 		"facebook.com":     "facebed.com",
 		"fb.watch":         "facebed.com",
@@ -85,19 +85,46 @@ func loadDefaultConfig() {
 	validModifiers = []string{"d.", "m.", "t.", "g.", "i.", "o."}
 }
 
+// resolveConfigPath tenta localizar o arquivo de configuração no caminho informado,
+// via variável de ambiente CONFIG_PATH ou no diretório do próprio binário executável.
+func resolveConfigPath(path string) string {
+	if envPath := os.Getenv("CONFIG_PATH"); envPath != "" {
+		if _, err := os.Stat(envPath); err == nil {
+			return envPath
+		}
+	}
+
+	cleanPath := filepath.Clean(path)
+	if _, err := os.Stat(cleanPath); err == nil {
+		return cleanPath
+	}
+
+	if !filepath.IsAbs(cleanPath) {
+		if exe, err := os.Executable(); err == nil {
+			exeDir := filepath.Dir(exe)
+			target := filepath.Join(exeDir, cleanPath)
+			if _, err := os.Stat(target); err == nil {
+				return target
+			}
+		}
+	}
+
+	return cleanPath
+}
+
 // Lê o arquivo apenas uma vez no startup
 func loadConfig(path string) {
-	cleanPath := filepath.Clean(path)
-	data, err := os.ReadFile(cleanPath)
+	resolvedPath := resolveConfigPath(path)
+	data, err := os.ReadFile(resolvedPath)
 	if err != nil {
-		log.Printf("Arquivo %s não encontrado. Usando configurações padrão.", cleanPath)
+		log.Printf("Arquivo de configuração (%s) não encontrado. Usando configurações padrão.", resolvedPath)
 		loadDefaultConfig()
 		return
 	}
 
 	var cfg Config
 	if err := json.Unmarshal(data, &cfg); err != nil {
-		log.Printf("Erro ao fazer parse do %s: %v. Usando configurações padrão.", cleanPath, err)
+		log.Printf("Erro ao fazer parse de %s: %v. Usando configurações padrão.", resolvedPath, err)
 		loadDefaultConfig()
 		return
 	}
@@ -110,7 +137,7 @@ func loadConfig(path string) {
 	}
 
 	validModifiers = cfg.ValidModifiers
-	log.Printf("Configuração carregada com sucesso (%d domínios mapeados).", len(domainReplacements))
+	log.Printf("Configuração carregada com sucesso de %s (%d domínios mapeados).", resolvedPath, len(domainReplacements))
 }
 
 type cacheItem struct {

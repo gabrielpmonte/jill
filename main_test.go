@@ -102,8 +102,8 @@ func TestExtractAndFixLinks_Modifiers(t *testing.T) {
 	if strings.Contains(fixed[0], "://m.") {
 		t.Errorf("modificador indevidamente mantido no instagram: %s", fixed[0])
 	}
-	if !strings.Contains(fixed[0], "kkinstagram.com") {
-		t.Errorf("instagram não foi substituído por kkinstagram.com: %s", fixed[0])
+	if !strings.Contains(fixed[0], "eeinstagram.com") {
+		t.Errorf("instagram não foi substituído por eeinstagram.com: %s", fixed[0])
 	}
 }
 
@@ -116,8 +116,8 @@ func TestExtractAndFixLinks_InstagramReels(t *testing.T) {
 		t.Fatalf("esperado 1 link corrigido, obteve %d", len(fixed))
 	}
 
-	// Deve trocar /reels/ por /reel/ E o host para kkinstagram.com
-	expected := "https://kkinstagram.com/reel/DA123456789/"
+	// Deve trocar /reels/ por /reel/ E o host para eeinstagram.com
+	expected := "https://eeinstagram.com/reel/DA123456789/"
 	if fixed[0] != expected {
 		t.Errorf("got %q, want %q", fixed[0], expected)
 	}
